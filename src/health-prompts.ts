@@ -6,8 +6,8 @@ import { CHAT_LIMITS, METRICS, type Metric } from './health.ts';
 import { type HealthToolDeps, MAX_DAYS, type MetricsQuery, switchoverText } from './health-read.ts';
 import { dataMessage, parseRangeArg, PromptInputError, RANGE_DESCRIPTION, requestMessage } from './prompts.ts';
 
-/** What delete_reading can remove: any health metric, or a workout. */
-export const REMOVABLE = [...METRICS, 'workout'] as const;
+/** What delete_reading can remove: any health metric, a workout, or a meal logged in chat. */
+export const REMOVABLE = [...METRICS, 'workout', 'meal'] as const;
 
 export function registerHealthPrompts(
   server: McpServer,
@@ -84,8 +84,8 @@ export function registerHealthPrompts(
     {
       title: 'Delete or remove a reading',
       description:
-        'Pre-fills a request to remove a wrong reading: chat-logged readings are deleted, Apple Health readings are ' +
-        'marked removed. Claude asks before changing anything.',
+        'Pre-fills a request to remove a wrong reading, workout or chat-logged meal: chat-logged readings and meals ' +
+        'are deleted, Apple Health readings are marked removed. Claude asks before changing anything.',
       argsSchema: deletePromptArgs,
     },
     (args: z.infer<typeof deletePromptArgs>) => {
@@ -96,7 +96,7 @@ export function registerHealthPrompts(
       if (metric && args.timestamp?.trim()) {
         return requestMessage(
           `Remove ${metric} at ${args.timestamp.trim()}`,
-          `Remove my ${metric === 'workout' ? 'workout that started' : `${metric} reading`} at ${args.timestamp.trim()} with the delete_reading tool, then confirm what ` +
+          `Remove my ${metric === 'workout' ? 'workout that started' : metric === 'meal' ? 'meal logged' : `${metric} reading`} at ${args.timestamp.trim()} with the delete_reading tool, then confirm what ` +
             'changed. If it came from Apple Health, remind me to delete it there too.',
         );
       }
@@ -106,6 +106,13 @@ export function registerHealthPrompts(
           'Show my workouts from the last 7 days using get_workouts, numbered, and ask me which one to remove. Then ' +
             'remove it with delete_reading (metric "workout", timestamp its start time) and confirm. Remind me to ' +
             'delete it in Apple Health too.',
+        );
+      }
+      if (metric === 'meal') {
+        return requestMessage(
+          'Choose a meal to remove',
+          'Show the meals I logged in chat in the last 7 days (the meals list in get_health_metrics), numbered, and ' +
+            'ask me which one to remove. Then remove it with delete_reading (metric "meal", its timestamp) and confirm.',
         );
       }
       return requestMessage(

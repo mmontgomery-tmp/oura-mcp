@@ -1,7 +1,7 @@
 # Personal health MCP backend on AWS Lambda
 
 One Lambda Function URL serves two things:
-- **An MCP server for claude.ai.** It has read-only Oura Ring tools, tools to log, delete and read home health readings, a workouts tool, and one tool that feeds a report page.
+- **An MCP server for claude.ai.** It has read-only Oura Ring tools, tools to log, delete and read home health readings and meals, a workouts tool, and one tool that feeds a report page.
 - **An ingest endpoint for Apple Health data,** sent by the iPhone app Health Auto Export (HAE).
 
 Health readings from both paths, and workouts, share one DynamoDB table.
@@ -56,11 +56,20 @@ How the Oura fields are defined:
 - Saved with `source: "claude-log"`. It returns the stored row, including the exact `timestamp` that `delete_reading` needs.
 - It refuses to overwrite an Apple Health reading stored at the exact same second.
 
+**`log_meal(description, calories_kcal, protein_g?, fat_g?, total_carbs_g?, fiber_g?, timestamp?)`**
+- Saves a meal you describe in chat. The chat estimates the nutrition (or uses label numbers you give it) and states the portion size it assumed. The tool description tells it never to log a meal you say is already in Cal AI, because it would be counted twice.
+- `description` is required, up to 200 characters. `calories_kcal` is required, 0–5,000. `protein_g`, `fat_g`, `total_carbs_g` and `fiber_g` default to 0 and must be 0–500; fiber can't be more than total carbs.
+- `timestamp` works like `log_reading`'s: it defaults to now, a time without an offset is Los Angeles time, and a future time is refused. A time before the net-carbs switchover is refused too, because carbs stored then count as net.
+- **Stored as ordinary nutrition rows:** one row each for `calories`, `protein`, `fat`, `carbs` (total carbs) and `fiber`, all at the same second with source `claude-log` and the description in `note`. The daily sums include them with no other change, and net carbs come out as total − fiber (see *Net carbs*).
+- All five rows are written in one transaction, so a meal is stored whole or not at all. A second meal at exactly the same second is refused.
+- Returns the stored meal: `{date, time, description, calories_kcal, protein_g, fat_g, total_carbs_g, net_carbs_g, fiber_g, timestamp}`. `timestamp` is what `delete_reading` needs. Invalid input returns an error and **nothing is written**.
+
 **`delete_reading(metric, timestamp, value?, undo?)`**
 - **Identifies a reading** by metric and time: the exact timestamp, or to the minute (e.g. `2026-10-05T07:02`, local time). If several readings share that minute, `value` picks one; otherwise the tool lists them and changes nothing.
 - **Chat readings** (`claude-log`) are deleted.
 - **Apple Health readings** are marked removed (`superseded_at`, `superseded_by: "chat"`) and stop counting. The reply reminds you to delete the reading in Apple Health first, because a later push that still contains it clears the mark.
 - **`undo: true`** restores a removed Apple Health reading.
+- **Meals logged with `log_meal`** are deleted whole: `metric` is `meal`, `timestamp` is the meal's (exact or to the minute), and `value` is its calories if several were logged in that minute. Only `claude-log` rows are deleted; food from Apple Health is never touched this way. To correct a meal, delete it and log it again. A single nutrient of a chat meal can't be deleted on its own: `delete_reading` with, say, `metric: "protein"` on one refuses and points to `metric: "meal"`.
 - **Workouts** are removed the same way: `metric` is `workout`, `timestamp` is the workout's start time (from `get_workouts`), and `value` is its duration in minutes if several started in that minute. A workout is always marked removed, never deleted, and `undo: true` restores it.
 
 **`get_health_metrics(metric, start_date?, end_date?)`**
@@ -68,11 +77,13 @@ How the Oura fields are defined:
 - Returns `{range, timezone, days, days_without_data, notes?}`. Each day has:
   - `protein_g`, `carbs_g` (net carbs), `total_carbs_g`, `fiber_g`, `fat_g` and `calories_kcal` as daily sums, plus `warnings` when net carbs had to be clamped or some fiber wasn't subtracted
   - `weight` (lb), `waist` (in), `body_fat` (%), `lean_mass` (lb), `bp`, `glucose` and `ketones` as lists of readings `{time, value | systolic+diastolic, unit, context?, source, note?, timestamp?}`
+  - `meals`, when any nutrition metric (or `all`) is asked for: the meals logged in chat with `log_meal`, `{time, description, calories_kcal, protein_g, fat_g, total_carbs_g, net_carbs_g, fiber_g, timestamp}`. Food from Apple Health is only in the sums, never listed
 - `timestamp` appears on `claude-log` readings. Apple Health readings show `time` (HH:MM), which is enough for `delete_reading`.
 - **Duplicates:** an Apple Health reading and a `claude-log` reading of the same metric, within 15 minutes and within 5% of each other (both systolic and diastolic for BP), count as one reading.
   - Only the `claude-log` one is returned, and a note says how many were hidden.
   - Each reading pairs with at most one other, closest in time first. Neither row is deleted.
-- Responses are capped at 1,000 readings, with a note if any were left out.
+  - **Nutrition is never matched this way.** It is summed: two foods eaten close together can have similar numbers, so a chat meal and an Apple Health food entry always both count.
+- Responses are capped at 1,000 listed readings and meals together, with a note if any were left out. The daily sums always count everything.
 
 ### Workouts
 
@@ -101,7 +112,7 @@ How the Oura fields are defined:
 
 ### Prompts
 
-Tools never appear in a chat's menus; Claude calls them itself. So the server also publishes a **prompt** for each tool except `get_report_data` (8 prompts), under the same name. `get_report_data` has none on purpose: it only serves the report page. Clients list these as ready-made commands:
+Tools never appear in a chat's menus; Claude calls them itself. So the server also publishes a **prompt** for each tool except `get_report_data` (9 prompts), under the same name. `get_report_data` has none on purpose: it only serves the report page. Clients list these as ready-made commands:
 - **claude.ai chats:** the message box's "+" menu → Connectors → this connector.
 - **Claude Code:** `/mcp__<connector>__<name>`.
 
@@ -111,7 +122,8 @@ Tools never appear in a chat's menus; Claude calls them itself. So the server al
 | `get_health_metrics` | `metric`, `range` | Same, for Apple Health and chat readings |
 | `get_workouts` | `range` | Same, for workouts: one row per workout, then totals |
 | `log_reading` | `metric`*, `value`*, `time`, `context`, `note` | Pre-fills a request; Claude then saves the reading with the tool |
-| `delete_reading` | `metric`, `timestamp` | Pre-fills a request to remove a reading or a workout, or asks you to pick one from the last 7 days |
+| `log_meal` | `description`*, `time`, `nutrition` | Pre-fills a request; Claude estimates the nutrition (or uses the label numbers in `nutrition`), states the portion size, then saves the meal with the tool |
+| `delete_reading` | `metric`, `timestamp` | Pre-fills a request to remove a reading, a workout or a chat-logged meal, or asks you to pick one from the last 7 days |
 
 \* required
 
@@ -237,6 +249,7 @@ Refreshes go to the token endpoint that issued the grant (`moi.ouraring.com` for
   - **Ingest:** HAE parsing, unit conversion, Oura filtering, auth, the size limit, the 415/400 responses, gzip and redaction.
   - **Health tools:** `log_reading` validation, the duplicate rule, and `delete_reading` (deleting chat readings; removing, undoing and re-sending Apple Health readings; ambiguous minutes).
   - **Nutrition and body measurements:** fat, fiber and net carbs, waist, body fat and lean mass: units, re-sends, reconciliation, delete and undo.
+  - **Chat meals:** `log_meal` validation (nothing written on a bad input), all five `claude-log` rows at one second, net carbs with and without fiber, meals summed beside Apple Health food with no merging, the `meals` list, deleting one meal without touching others or Apple Health rows, the Los Angeles midnight boundary, the 1,000-entry cap, and the DynamoDB transaction (conditional, all or nothing).
   - **Report page data:** each section equals the individual tool's payload, sleep periods fetched once, per-section errors (an Oura collection refused, a revoked Oura grant, the health table failing), the 366-day limit.
   - **Workouts:** both export versions, the fallbacks for energy and heart rate, the workout's own source (object or name, never the samples'), Oura workouts hidden when another app recorded the same session (and kept otherwise), re-sends, reconciliation with the window guard, `get_workouts` end to end, and removing and restoring a workout.
   - **Re-sends and reconciliation:** stable sample keys, separate same-second samples, skip-unchanged, the 15-minute two-push rule, un-marking, the more-than-half skip, window edges, "Today" pushes, and metrics that are missing, empty or Oura-only.

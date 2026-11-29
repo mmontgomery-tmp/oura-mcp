@@ -148,6 +148,22 @@ export function roundFor(metric: Metric, value: number): number {
   return Math.round(value * f) / f;
 }
 
+/**
+ * A meal logged in chat (log_meal) is one row per nutrition metric, all at the same second with
+ * source "claude-log" and the description in `note`. Carbs are total carbs and fiber is stored
+ * beside them, so the net-carbs rule (fiber subtracted when a carbs row shares its second and
+ * source) gives net carbs = total - fiber.
+ */
+export const MEAL_METRICS = ['calories', 'protein', 'fat', 'carbs', 'fiber'] as const satisfies readonly Metric[];
+export type MealMetric = (typeof MEAL_METRICS)[number];
+
+/** How far ahead of the server clock a chat-logged time may be (phone and server clocks differ). */
+export const CHAT_FUTURE_SLACK_MS = 5 * 60_000;
+
+/** Range checks for meals logged in chat (log_meal). */
+export const MEAL_LIMITS: Record<MealMetric, number> = { calories: 5000, protein: 500, fat: 500, carbs: 500, fiber: 500 };
+export const MEAL_DESCRIPTION_MAX = 200;
+
 /** Range checks for readings typed into chat (log_reading). */
 export const CHAT_LIMITS = {
   glucose: { unit: 'mg/dL', min: 20, max: 600 },

@@ -3,16 +3,16 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod';
 import { DATE_RE, localTime, parseInstant, sortKey } from './dates.ts';
-import { CHAT_LIMITS, CLAUDE_SOURCE, type HealthRow, METRICS, roundFor, rowTime, UNITS } from './health.ts';
+import { CHAT_FUTURE_SLACK_MS, CHAT_LIMITS, CLAUDE_SOURCE, type HealthRow, METRICS, roundFor, rowTime, SUMMED, UNITS } from './health.ts';
 import { registerHealthPrompts, REMOVABLE } from './health-prompts.ts';
 import { createMetricsReader, type HealthToolDeps, MAX_DAYS, type MetricsQuery, presentReading as present, switchoverText } from './health-read.ts';
 import { ToolInputError, toolRunner } from './tool-run.ts';
+import { registerMealTools, removeMeal } from './meal-tools.ts';
 import { removeWorkout } from './workout-tools.ts';
 
 export type { HealthToolDeps } from './health-read.ts';
 export { parsePromptArgs } from './health-prompts.ts';
 
-const FUTURE_SLACK_MS = 5 * 60_000;
 
 export function registerHealthTools(server: McpServer, deps: HealthToolDeps): void {
   const { health, timeZone, log } = deps;
@@ -88,7 +88,7 @@ export function registerHealthTools(server: McpServer, deps: HealthToolDeps): vo
         );
       }
       const at = input.timestamp ? Date.parse(toSortKey(input.timestamp)) : now().getTime();
-      if (at > now().getTime() + FUTURE_SLACK_MS) {
+      if (at > now().getTime() + CHAT_FUTURE_SLACK_MS) {
         throw new ToolInputError(`Timestamp ${input.timestamp} is in the future. Nothing was saved.`);
       }
       const row: HealthRow = {
@@ -120,7 +120,7 @@ export function registerHealthTools(server: McpServer, deps: HealthToolDeps): vo
   // ---------------------------------------------------------------------------------------
 
   const deleteInput = z.object({
-    metric: z.enum(REMOVABLE).describe('The reading\'s metric, or "workout" to remove a workout.'),
+    metric: z.enum(REMOVABLE).describe('The reading\'s metric, "workout" to remove a workout, or "meal" to remove a meal logged with log_meal.'),
     timestamp: z
       .string()
       .describe(
@@ -132,7 +132,7 @@ export function registerHealthTools(server: McpServer, deps: HealthToolDeps): vo
       .number()
       .optional()
       .describe(
-        'The reading value (systolic for bp; duration in minutes for a workout), to pick one when several share that minute.',
+        'The reading value (systolic for bp; duration in minutes for a workout; calories for a meal), to pick one when several share that minute.',
       ),
     undo: z
       .boolean()
@@ -153,12 +153,15 @@ export function registerHealthTools(server: McpServer, deps: HealthToolDeps): vo
         'restores an Apple Health reading marked removed. Identify the reading by metric and timestamp (exact, or ' +
         'to the minute), plus value if several readings share that minute. A workout is removed the same way: ' +
         'metric "workout", timestamp its start time (from get_workouts), value its duration in minutes if several ' +
-        'started in that minute.',
+        'started in that minute. A meal logged with log_meal is deleted whole with metric "meal" and the timestamp ' +
+        'from log_meal or the meals list in get_health_metrics (value: its calories, if several share that minute); ' +
+        'delete it and log it again to correct it.',
       inputSchema: deleteInput,
       annotations: { title: 'Delete reading', readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     },
     run('delete_reading', async (input: z.infer<typeof deleteInput>) => {
       if (input.metric === 'workout') return removeWorkout({ health, timeZone, now }, input);
+      if (input.metric === 'meal') return removeMeal({ health, timeZone }, input);
       const { metric } = input;
       let at: number;
       try {
@@ -210,6 +213,12 @@ export function registerHealthTools(server: McpServer, deps: HealthToolDeps): vo
         await health.writeRows([restored]);
         return { restored: shown, note: 'It counts in get_health_metrics again.' };
       }
+      if (row.via === 'chat' && SUMMED.has(metric)) {
+        throw new ToolInputError(
+          `That ${metric} entry is part of a meal logged in chat. Remove the whole meal with delete_reading, metric ` +
+            `"meal" and timestamp ${t.iso}. Nothing was changed.`,
+        );
+      }
       if (row.via === 'chat') {
         const res = await health.deleteChatReading(metric, row.ts);
         if (res.kind !== 'deleted') throw new ToolInputError(`That ${metric} reading changed in the meantime; nothing was deleted.`);
@@ -253,4 +262,5 @@ export function registerHealthTools(server: McpServer, deps: HealthToolDeps): vo
   );
 
   registerHealthPrompts(server, deps, readMetrics);
+  registerMealTools(server, deps);
 }

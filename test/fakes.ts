@@ -72,6 +72,17 @@ export function memoryHealthStore(): HealthStore & {
       rows.set(k(row.metric, row.ts), copy(row));
       return { ok: true as const };
     },
+    async putChatMeal(list: HealthRow[]) {
+      if (list.some((r) => rows.has(k(r.metric, r.ts)))) return { ok: false as const };
+      for (const r of list) rows.set(k(r.metric, r.ts), copy(r));
+      store.writes += list.length;
+      return { ok: true as const };
+    },
+    async deleteChatRows(keys: { metric: string; ts: string }[]) {
+      if (!keys.every((x) => rows.get(k(x.metric, x.ts))?.source === CLAUDE_SOURCE)) return false;
+      for (const x of keys) rows.delete(k(x.metric, x.ts));
+      return true;
+    },
     async deleteChatReading(metric: string, ts: string) {
       const existing = rows.get(k(metric, ts));
       if (!existing) {

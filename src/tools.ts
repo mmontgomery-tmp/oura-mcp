@@ -63,7 +63,9 @@ those sections at once for the Weekly Oura Summary report page; in chat, use the
 fiber_g show the parts). Entries and workouts edited or deleted in Apple Health, today's included, are corrected automatically
 once two phone syncs at least 15 minutes apart agree; until then an edited entry can be counted twice. Whenever the
 person reports a home glucose or ketone reading, save it with log_reading (and
-delete_reading undoes one). Date-range tools take an optional inclusive start_date/end_date (YYYY-MM-DD) and return
+delete_reading undoes one). When the person describes a meal and wants it logged, estimate its nutrition and save
+it with log_meal, unless they say it is already in Cal AI; delete_reading with metric "meal" removes one, and
+get_health_metrics lists chat-logged meals per day. Date-range tools take an optional inclusive start_date/end_date (YYYY-MM-DD) and return
 compact daily rows plus the days with no data. Units are in the field names or a unit field (_h hours, _bpm beats/min,
 _ms milliseconds, _c degrees Celsius). Sleep metrics belong to the day the person woke up; resting_hr_bpm and
 avg_hrv_ms come from the night's main sleep. Scores are Oura's 1-100 scores.`.replace(/\s+/g, ' ');

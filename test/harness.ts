@@ -7,7 +7,7 @@ import { CLIENT, fakeOura, INGEST_KEY, INGEST_SECRET, memoryHealthStore, memoryS
 export const HOST = 'abc123.lambda-url.us-east-1.on.aws';
 export const NOW = new Date('2026-09-27T18:00:00Z'); // 11:00 in Los Angeles
 
-export function setup(opts: { tokensExpireIn?: number; data?: Record<string, unknown[]> } = {}) {
+export function setup(opts: { tokensExpireIn?: number; data?: Record<string, unknown[]>; now?: Date } = {}) {
   const oura = fakeOura({ data: opts.data ?? OURA_DATA });
   const store = memoryStore({
     [PARAMS.pathSecret]: PATH_SECRET,
@@ -18,7 +18,8 @@ export function setup(opts: { tokensExpireIn?: number; data?: Record<string, unk
   });
   const health = memoryHealthStore();
   const logs: Record<string, unknown>[] = [];
-  let clock = NOW;
+  const start = opts.now ?? NOW;
+  let clock = start;
   const lambda = createLambdaHandler({
     store,
     health,
@@ -79,7 +80,7 @@ export function setup(opts: { tokensExpireIn?: number; data?: Record<string, unk
         body: typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body),
       });
     } finally {
-      clock = NOW;
+      clock = start;
     }
   };
 

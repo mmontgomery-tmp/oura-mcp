@@ -6,6 +6,8 @@ import {
   DynamoDBClient,
   PutItemCommand,
   QueryCommand,
+  TransactionCanceledException,
+  TransactWriteItemsCommand,
   type WriteRequest,
 } from '@aws-sdk/client-dynamodb';
 import { CLAUDE_SOURCE, type HealthRow, type Metric } from './health.ts';
@@ -22,6 +24,16 @@ export interface HealthStore {
     metric: Metric,
     ts: string,
   ): Promise<{ kind: 'deleted'; row: HealthRow } | { kind: 'not_found' } | { kind: 'not_claude'; row: HealthRow }>;
+  /**
+   * Writes every row of a chat-logged meal in one transaction, or none of them if any key is
+   * already taken (a meal at that exact second).
+   */
+  putChatMeal(rows: HealthRow[]): Promise<{ ok: true } | { ok: false }>;
+  /**
+   * Deletes the given claude-log rows in one transaction, or none of them if any is gone or is
+   * not a claude-log row. Never touches Apple Health rows.
+   */
+  deleteChatRows(keys: { metric: Metric; ts: string }[]): Promise<boolean>;
   /** Rows with from <= ts <= to (both sort keys). */
   query(metric: Metric, from: string, to: string): Promise<HealthRow[]>;
   /** Workouts (PK "workout") with from <= ts <= to. */
@@ -106,6 +118,53 @@ export function dynamoHealthStore(tableName: string, client = new DynamoDBClient
         return { ok: true };
       } catch (err) {
         if (err instanceof ConditionalCheckFailedException && err.Item) return { ok: false, existing: unmarshal(err.Item) };
+        throw err;
+      }
+    },
+
+    async putChatMeal(rows) {
+      try {
+        await client.send(
+          new TransactWriteItemsCommand({
+            TransactItems: rows.map((r) => ({
+              Put: {
+                TableName: TableName(),
+                Item: marshal(r),
+                ConditionExpression: 'attribute_not_exists(#m)',
+                ExpressionAttributeNames: { '#m': NAMES['#m'] },
+              },
+            })),
+          }),
+        );
+        return { ok: true };
+      } catch (err) {
+        if (err instanceof TransactionCanceledException && err.CancellationReasons?.some((r) => r.Code === 'ConditionalCheckFailed')) {
+          return { ok: false };
+        }
+        throw err;
+      }
+    },
+
+    async deleteChatRows(keys) {
+      try {
+        await client.send(
+          new TransactWriteItemsCommand({
+            TransactItems: keys.map((k) => ({
+              Delete: {
+                TableName: TableName(),
+                Key: key(k.metric, k.ts),
+                ConditionExpression: 'attribute_exists(#m) AND #s = :claude',
+                ExpressionAttributeNames: { '#m': NAMES['#m'], '#s': NAMES['#s'] },
+                ExpressionAttributeValues: { ':claude': { S: CLAUDE_SOURCE } },
+              },
+            })),
+          }),
+        );
+        return true;
+      } catch (err) {
+        if (err instanceof TransactionCanceledException && err.CancellationReasons?.some((r) => r.Code === 'ConditionalCheckFailed')) {
+          return false;
+        }
         throw err;
       }
     },

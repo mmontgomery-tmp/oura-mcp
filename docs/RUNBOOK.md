@@ -206,13 +206,19 @@ Reconciliation only runs when a push is known to be complete:
 
 Each `hae ingest` log line shows `rows_written`, `rows_unchanged`, `marked_missing`, `superseded` and `restored`. It also shows how many samples each metric carried (`metrics`) and which sample fields arrived (`sample_fields`), so partial locked-phone pushes, or a sample ID HAE might add later, would show up. **Review these after a week of 5-minute pushes** before deciding whether superseded rows older than 30 days can be hard-deleted.
 
+**Meals logged in chat.** `log_meal` stores a meal described in chat as five ordinary nutrition rows (calories, protein, fat, total carbs, fiber) with source `claude-log`, so they count in the daily sums like Cal AI's entries. Things to know:
+- They never come from Health Auto Export, so reconciliation never touches them, and a push can't remove or restore them.
+- A meal logged both in Cal AI and in chat is counted twice; nothing merges food entries. The tool tells the chat not to log meals already in Cal AI. If one slips through, delete the chat copy.
+- To inspect one directly, query any nutrition metric for its exact `ts` (UTC second, no `#` suffix); all five rows share it.
+
 **Removing a reading by hand.** In chat, ask Claude to remove the reading; it uses `delete_reading`:
 - **Chat readings** (source `claude-log`) are deleted.
 - **Apple Health readings** are marked removed (`superseded_at`, with `superseded_by: "chat"`) and stop counting in `get_health_metrics`.
   - The reading is still in Apple Health, so **delete it there first**. Otherwise the next Health Auto Export push sends it again and clears the mark.
   - `undo: true` restores a removed Apple Health reading. Chat readings can't be restored; log them again.
+- **Meals logged in chat** (`log_meal`) are deleted whole with `delete_reading`, `metric: "meal"` and the meal's timestamp from the reply or from the `meals` list in `get_health_metrics`. Only `claude-log` rows go; nothing in Apple Health is touched. To fix a wrong meal, delete it and log it again.
 - **Workouts** are removed the same way: `delete_reading` with `metric: "workout"` and the workout's start time (its duration in minutes as `value` if several started in that minute). They are always marked removed, never deleted, and `undo: true` restores them. Delete the workout in Apple Health first, for the same reason.
-- **Identifying the reading:** give its metric and time. To the minute is enough (`get_health_metrics` shows HH:MM). If several readings share that minute, also give the value. Food entries only show as daily totals, so give the entry's time and amount.
+- **Identifying the reading:** give its metric and time. To the minute is enough (`get_health_metrics` shows HH:MM). If several readings share that minute, also give the value. Apple Health food entries only show as daily totals, so give the entry's time and amount; chat meals are listed one by one in `meals`.
 
 To inspect rows directly, list that day's rows for a metric. The `superseded_at` column shows removed ones. `delete-item` is a permanent last resort; prefer `delete_reading`, which can be undone:
 

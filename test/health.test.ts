@@ -466,7 +466,8 @@ test('every tool but get_report_data has a matching prompt; Oura prompts embed t
   const client = await connect('auto');
   const { prompts } = await client.listPrompts();
   assert.deepEqual(prompts.map((p) => p.name).sort(), [
-    'delete_reading', 'get_activity', 'get_health_metrics', 'get_heart_rate', 'get_readiness', 'get_sleep', 'get_workouts', 'log_reading',
+    'delete_reading', 'get_activity', 'get_health_metrics', 'get_heart_rate', 'get_readiness', 'get_sleep', 'get_workouts', 'log_meal',
+    'log_reading',
   ]);
   const embedded = (r: { messages: { content: unknown }[] }) => {
     const text = (r.messages[0].content as { text: string }).text;
